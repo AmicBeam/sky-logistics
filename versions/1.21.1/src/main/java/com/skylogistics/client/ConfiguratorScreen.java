@@ -9,6 +9,7 @@ import com.skylogistics.menu.MenuAction;
 import com.skylogistics.network.ConfiguratorLineDetailsPacket;
 import com.skylogistics.network.ModNetworking;
 import com.skylogistics.registry.ModItems;
+import com.skylogistics.util.ConfiguratorUpgradeLayout;
 import com.skylogistics.util.NodeFaceMode;
 import com.skylogistics.util.RedstoneControl;
 import java.util.ArrayList;
@@ -76,8 +77,11 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
     private static final int SLOT_LIMIT_VALUE_WIDTH = 29;
     private static final int SLOT_LIMIT_UP_X = 145;
     private static final int BOTTOM_GROUP_Y = 216;
+    private static final int SLOT_GROUP_HEIGHT = 27;
     private static final long DOUBLE_CLICK_INTERVAL_MS = 250L;
     private boolean permissionMode;
+    private boolean upgradeMode;
+    private PermissionButton upgradeTab;
     private EditBox playerSearch;
     private PermissionButton publicButton;
     private final List<PermissionButton> playerButtons = new ArrayList<>();
@@ -117,9 +121,19 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
         addRenderableWidget(new PermissionButton(leftPos - 24, topPos + 6, 22,
                 Component.translatable(permissionMode ? "screen.skylogistics.permissions.line_mode" : "screen.skylogistics.permissions.mode"), () -> {
                     if (!permissionMode) commitLineNameEdit();
+                    if (upgradeMode && !changeTemplatePage(false)) return;
                     permissionMode = !permissionMode;
                     rebuildWidgets();
                 }));
+        upgradeTab = addRenderableWidget(new PermissionButton(leftPos - 24, topPos + 26, 22,
+                Component.translatable(upgradeMode ? "screen.skylogistics.permissions.line_mode"
+                        : "screen.skylogistics.configurator.upgrade_tab"), () -> {
+                    commitLineNameEdit();
+                    if (!changeTemplatePage(!upgradeMode)) return;
+                    permissionMode = false;
+                    rebuildWidgets();
+                }));
+        upgradeTab.active = upgradeMode || menu.canEditTemplate();
         if (permissionMode) {
             playerSearch = new EditBox(font, leftPos + 12, topPos + 55, 236, 18,
                     Component.translatable("screen.skylogistics.permissions.search"));
@@ -170,16 +184,49 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
         lineNameEdit.setTextColor(ConfigPanel.FIELD_TEXT);
         lineNameEdit.setTextColorUneditable(ConfigPanel.MUTED);
         addRenderableWidget(lineNameEdit);
+        int offset = offhandOffset();
+        addTypeButton(leftPos + CONTROL_START_X, topPos + RESOURCE_CONTROL_Y + offset, ResourceType.ITEMS);
+        addTypeButton(leftPos + CONTROL_START_X + CONTROL_STEP_X, topPos + RESOURCE_CONTROL_Y + offset, ResourceType.FLUIDS);
+        addTypeButton(leftPos + CONTROL_START_X + CONTROL_STEP_X * 2, topPos + RESOURCE_CONTROL_Y + offset, ResourceType.ENERGY);
+        addTypeButton(leftPos + CONTROL_START_X + CONTROL_STEP_X * 3, topPos + RESOURCE_CONTROL_Y + offset, ResourceType.AUTO);
+        redstoneButton = addRenderableWidget(new RedstoneButton(leftPos + 15, topPos + BOTTOM_CONTROL_Y + offset));
+        addSlotLimitButton(leftPos + SLOT_LIMIT_DOWN_X, topPos + BOTTOM_CONTROL_Y + offset, -1, Component.literal("-"));
+        addSlotLimitButton(leftPos + SLOT_LIMIT_UP_X, topPos + BOTTOM_CONTROL_Y + offset, 1, Component.literal("+"));
+        addPriorityButton(leftPos + PRIORITY_DOWN_X, topPos + BOTTOM_CONTROL_Y + offset, -1, Component.literal("-"));
+        addPriorityButton(leftPos + PRIORITY_UP_X, topPos + BOTTOM_CONTROL_Y + offset, 1, Component.literal("+"));
+    }
+    private int offhandOffset() {
+        return upgradeMode ? -132 + ConfiguratorUpgradeLayout.DOWN_SHIFT : 0;
+    }
 
-        addTypeButton(leftPos + CONTROL_START_X, topPos + RESOURCE_CONTROL_Y, ResourceType.ITEMS);
-        addTypeButton(leftPos + CONTROL_START_X + CONTROL_STEP_X, topPos + RESOURCE_CONTROL_Y, ResourceType.FLUIDS);
-        addTypeButton(leftPos + CONTROL_START_X + CONTROL_STEP_X * 2, topPos + RESOURCE_CONTROL_Y, ResourceType.ENERGY);
-        addTypeButton(leftPos + CONTROL_START_X + CONTROL_STEP_X * 3, topPos + RESOURCE_CONTROL_Y, ResourceType.AUTO);
-        redstoneButton = addRenderableWidget(new RedstoneButton(leftPos + 15, topPos + BOTTOM_CONTROL_Y));
-        addSlotLimitButton(leftPos + SLOT_LIMIT_DOWN_X, topPos + BOTTOM_CONTROL_Y, -1, Component.literal("-"));
-        addSlotLimitButton(leftPos + SLOT_LIMIT_UP_X, topPos + BOTTOM_CONTROL_Y, 1, Component.literal("+"));
-        addPriorityButton(leftPos + PRIORITY_DOWN_X, topPos + BOTTOM_CONTROL_Y, -1, Component.literal("-"));
-        addPriorityButton(leftPos + PRIORITY_UP_X, topPos + BOTTOM_CONTROL_Y, 1, Component.literal("+"));
+    private boolean changeTemplatePage(boolean open) {
+        if (!menu.getCarried().isEmpty()) return false;
+        upgradeMode = open;
+        menu.showTemplatePage(open);
+        ModNetworking.sendMenuAction(open ? MenuAction.CONFIG_TEMPLATE_PAGE_OPEN : MenuAction.CONFIG_TEMPLATE_PAGE_CLOSE);
+        return true;
+    }
+
+    private void renderTemplateLabels(GuiGraphics graphics) {
+        graphics.drawString(font, Component.translatable("container.inventory"), ConfiguratorUpgradeLayout.INVENTORY_X,
+                ConfiguratorUpgradeLayout.INVENTORY_LABEL_Y, ConfigPanel.TEXT, false);
+        if (!menu.canEditTemplate()) {
+            graphics.drawString(font, Component.translatable("message.skylogistics.permission.denied"),
+                    10, ConfiguratorUpgradeLayout.GROUP_Y + 6, ConfigPanel.MUTED, false);
+            return;
+        }
+        drawSlotGroupLabel(graphics, ConfiguratorUpgradeLayout.UPGRADE_GROUP_X, "screen.skylogistics.upgrade_slots");
+        drawSlotGroupLabel(graphics, ConfiguratorUpgradeLayout.FILTER_GROUP_X, "screen.skylogistics.filter_slot");
+    }
+
+    private void drawSlotGroupLabel(GuiGraphics graphics, int x, String key) {
+        ConfigPanel.drawCenteredText(graphics, font, Component.translatable(key),
+                x + ConfiguratorUpgradeLayout.GROUP_WIDTH / 2, ConfiguratorUpgradeLayout.GROUP_Y - 4, ConfigPanel.MUTED);
+    }
+
+    private void drawSlotGroup(GuiGraphics graphics, int x, String key) {
+        ConfigPanel.drawFieldset(graphics, leftPos + x, topPos + ConfiguratorUpgradeLayout.GROUP_Y, ConfiguratorUpgradeLayout.GROUP_WIDTH,
+                font.width(Component.translatable(key)), SLOT_GROUP_HEIGHT);
     }
 
     private void addLineButton(int x, int y, int width, Component message, int action) {
@@ -209,6 +256,7 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
     @Override
     protected void containerTick() {
         super.containerTick();
+        upgradeTab.active = upgradeMode || menu.canEditTemplate();
         if (permissionMode) {
             if (searchDelay > 0 && --searchDelay == 0) requestPermissions(0, null);
             refreshPermissions();
@@ -253,6 +301,10 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
     @Override
     protected void renderTooltip(GuiGraphics graphics, int x, int y) {
         if (permissionMode) return;
+        if (upgradeMode) {
+            super.renderTooltip(graphics, x, y);
+            return;
+        }
         ConfiguratorLineDetailsPacket.Entry entry = hoveredDetailIcon(x, y);
         if (entry != null) {
             graphics.renderComponentTooltip(font, List.of(targetDisplayName(entry)), x, y);
@@ -273,9 +325,19 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
         ConfigPanel.drawPanel(graphics, leftPos, topPos, imageWidth, imageHeight);
         if (permissionMode) return;
         ConfigPanel.drawContentPanel(graphics, leftPos + CONTENT_X, topPos + 20, CONTENT_WIDTH, 24);
-        drawStatPanels(graphics);
-        ConfigPanel.drawContentPanel(graphics, leftPos + CONTENT_X, topPos + DETAIL_Y,
-                CONTENT_WIDTH, DETAIL_HEIGHT);
+        if (upgradeMode) {
+            if (menu.canEditTemplate()) {
+                drawSlotGroup(graphics, ConfiguratorUpgradeLayout.UPGRADE_GROUP_X, "screen.skylogistics.upgrade_slots");
+                drawSlotGroup(graphics, ConfiguratorUpgradeLayout.FILTER_GROUP_X, "screen.skylogistics.filter_slot");
+            }
+            for (var slot : menu.slots) {
+                if (slot.isActive()) ConfigPanel.drawSlotBackground(graphics, leftPos + slot.x, topPos + slot.y);
+            }
+        } else {
+            drawStatPanels(graphics);
+            ConfigPanel.drawContentPanel(graphics, leftPos + CONTENT_X, topPos + DETAIL_Y,
+                    CONTENT_WIDTH, DETAIL_HEIGHT);
+        }
         drawBottomFieldset(graphics, 10, 74, Component.translatable("screen.skylogistics.redstone"));
         drawBottomFieldset(graphics, 88, 79, Component.translatable("screen.skylogistics.slot_limit"));
         drawBottomFieldset(graphics, 171, 79, Component.translatable("screen.skylogistics.priority"));
@@ -297,7 +359,8 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
         }
 
         ConfiguratorItem.ToolConfig config = config();
-        graphics.drawString(font, title, 10, 7, ConfigPanel.TEXT, false);
+        graphics.drawString(font, upgradeMode ? Component.translatable("screen.skylogistics.configurator.upgrade_title")
+                : title, 10, 7, ConfigPanel.TEXT, false);
         if (config == null) {
             graphics.drawString(font, Component.translatable("screen.skylogistics.configurator.unbound"),
                     10, 52, ConfigPanel.MUTED, false);
@@ -310,27 +373,31 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
                 LINE_NAME_EDIT_X - LINE_NAME_LABEL_GAP - font.width(lineNameLabel),
                 LINE_NAME_LABEL_Y, ConfigPanel.TEXT, false);
         ConfigPanel.drawCenteredText(graphics, font, Component.literal(lineIndex + "/" + lineCount), 147, 28, ConfigPanel.TEXT);
-        drawCenteredLabel(graphics, Component.translatable("screen.skylogistics.stat.nodes", menu.getLineNodes()),
-                46, 55, ConfigPanel.TEXT);
-        drawCenteredLabel(graphics, Component.translatable("screen.skylogistics.stat.extract", menu.getLineInputs()),
-                130, 55, ConfigPanel.TEXT);
-        drawCenteredLabel(graphics, Component.translatable("screen.skylogistics.stat.insert", menu.getLineOutputs()),
-                214, 55, ConfigPanel.TEXT);
-        renderLineDetails(graphics, config);
+        if (upgradeMode) {
+            renderTemplateLabels(graphics);
+        } else {
+            drawCenteredLabel(graphics, Component.translatable("screen.skylogistics.stat.nodes", menu.getLineNodes()),
+                    46, 55, ConfigPanel.TEXT);
+            drawCenteredLabel(graphics, Component.translatable("screen.skylogistics.stat.extract", menu.getLineInputs()),
+                    130, 55, ConfigPanel.TEXT);
+            drawCenteredLabel(graphics, Component.translatable("screen.skylogistics.stat.insert", menu.getLineOutputs()),
+                    214, 55, ConfigPanel.TEXT);
+            renderLineDetails(graphics, config);
+        }
+        int offset = offhandOffset();
         graphics.drawString(font, Component.translatable("screen.skylogistics.configurator.offhand_applies"),
-                DETAIL_X, DETAIL_FOOTER_Y, ConfigPanel.MUTED, false);
+                DETAIL_X, DETAIL_FOOTER_Y + offset, ConfigPanel.MUTED, false);
         ConfigPanel.drawCenteredText(graphics, font, Component.translatable("screen.skylogistics.redstone"),
-                47, 212, ConfigPanel.MUTED);
+                47, 212 + offset, ConfigPanel.MUTED);
         ConfigPanel.drawCenteredText(graphics, font, Component.translatable("screen.skylogistics.slot_limit"),
-                127, 212, ConfigPanel.MUTED);
+                127, 212 + offset, ConfigPanel.MUTED);
         ConfigPanel.drawCenteredText(graphics, font, slotLimitDisplay(config.slotLimit()),
-                SLOT_LIMIT_VALUE_X + SLOT_LIMIT_VALUE_WIDTH / 2, BOTTOM_CONTROL_Y + 4, ConfigPanel.FIELD_TEXT);
+                SLOT_LIMIT_VALUE_X + SLOT_LIMIT_VALUE_WIDTH / 2, BOTTOM_CONTROL_Y + 4 + offset, ConfigPanel.FIELD_TEXT);
         ConfigPanel.drawCenteredText(graphics, font, Component.translatable("screen.skylogistics.priority"),
-                210, 212, ConfigPanel.MUTED);
+                210, 212 + offset, ConfigPanel.MUTED);
         ConfigPanel.drawCenteredText(graphics, font, Component.literal(String.valueOf(config.placement().priority())),
-                PRIORITY_VALUE_X + PRIORITY_VALUE_WIDTH / 2, BOTTOM_CONTROL_Y + 4, ConfigPanel.FIELD_TEXT);
+                PRIORITY_VALUE_X + PRIORITY_VALUE_WIDTH / 2, BOTTOM_CONTROL_Y + 4 + offset, ConfigPanel.FIELD_TEXT);
     }
-
     private void drawStatPanels(GuiGraphics graphics) {
         ConfigPanel.drawContentPanel(graphics, leftPos + CONTENT_X, topPos + 48, 80, 20);
         ConfigPanel.drawContentPanel(graphics, leftPos + 90, topPos + 48, 80, 20);
@@ -338,16 +405,15 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
     }
 
     private void drawBottomFieldset(GuiGraphics graphics, int x, int width, Component legend) {
-        ConfigPanel.drawFieldset(graphics, leftPos + x, topPos + BOTTOM_GROUP_Y, width, font.width(legend));
+        ConfigPanel.drawFieldset(graphics, leftPos + x, topPos + BOTTOM_GROUP_Y + offhandOffset(), width, font.width(legend));
     }
 
     private void drawBottomValueBoxes(GuiGraphics graphics) {
-        ConfigPanel.drawStepperValue(graphics, leftPos + SLOT_LIMIT_VALUE_X, topPos + BOTTOM_CONTROL_Y,
+        ConfigPanel.drawStepperValue(graphics, leftPos + SLOT_LIMIT_VALUE_X, topPos + BOTTOM_CONTROL_Y + offhandOffset(),
                 SLOT_LIMIT_VALUE_WIDTH);
-        ConfigPanel.drawStepperValue(graphics, leftPos + PRIORITY_VALUE_X, topPos + BOTTOM_CONTROL_Y,
+        ConfigPanel.drawStepperValue(graphics, leftPos + PRIORITY_VALUE_X, topPos + BOTTOM_CONTROL_Y + offhandOffset(),
                 PRIORITY_VALUE_WIDTH);
     }
-
     private void drawCenteredLabel(GuiGraphics graphics, Component label, int centerX, int y, int color) {
         ConfigPanel.drawCenteredText(graphics, font, label, centerX, y, color);
     }
@@ -355,7 +421,7 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         ConfiguratorItem.ToolConfig config = config();
-        if (!permissionMode && config != null && isOverDetails(mouseX, mouseY)) {
+        if (!permissionMode && !upgradeMode && config != null && isOverDetails(mouseX, mouseY)) {
             int maxScroll = maxDetailScroll(config.lineId());
             if (maxScroll > 0) {
                 detailScroll = Mth.clamp(detailScroll - (int) Math.signum(scrollY), 0, maxScroll);
@@ -582,7 +648,7 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
     }
 
     private ConfiguratorLineDetailsPacket.Entry hoveredDetailIcon(double mouseX, double mouseY) {
-        if (permissionMode) return null;
+        if (permissionMode || upgradeMode) return null;
         ConfiguratorItem.ToolConfig config = config();
         if (config == null) {
             return null;
@@ -603,7 +669,7 @@ public class ConfiguratorScreen extends AbstractContainerScreen<ConfiguratorMenu
     }
 
     private ConfiguratorLineDetailsPacket.Entry hoveredDetailLocation(double mouseX, double mouseY) {
-        if (permissionMode) return null;
+        if (permissionMode || upgradeMode) return null;
         ConfiguratorItem.ToolConfig config = config();
         if (config == null) return null;
         List<ConfiguratorLineDetailsPacket.Entry> entries = lineDetailEntries(config.lineId());

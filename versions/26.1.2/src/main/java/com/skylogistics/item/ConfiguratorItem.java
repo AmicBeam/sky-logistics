@@ -1,6 +1,9 @@
 package com.skylogistics.item;
 
 import com.skylogistics.block.entity.SkyNodeBlockEntity;
+import com.skylogistics.block.SimplePipeBlock;
+import com.skylogistics.util.SimplePipeConnection;
+import com.skylogistics.util.SimplePipeType;
 import com.skylogistics.menu.ConfiguratorMenu;
 import com.skylogistics.registry.ModItems;
 import com.skylogistics.util.LineNaming;
@@ -45,6 +48,7 @@ public class ConfiguratorItem extends Item {
     private static final String ENERGY = "Energy";
     private static final String AUTO_RESOURCES = "AutoResources";
     private static final String PASTE_MODE = "PasteMode";
+    private static final String PIPE_TEMPLATE = "PipeTemplate";
     private static final String PLACEMENT = "Placement";
     private static final String FACES = "Faces";
     private static final String MODE = "Mode";
@@ -82,6 +86,10 @@ public class ConfiguratorItem extends Item {
         ItemStack stack = context.getItemInHand();
 
         BlockEntity blockEntity = level.getBlockEntity(context.getClickedPos());
+        if (player != null && level.getBlockState(context.getClickedPos()).getBlock() instanceof SimplePipeBlock pipe
+                && (player.isShiftKeyDown() || isPipePasteMode(stack))) {
+            return pipe.useTemplate(level, context.getClickedPos(), player, stack);
+        }
         if (!(blockEntity instanceof SkyNodeBlockEntity node)) {
             if (player != null && player.isShiftKeyDown()) {
                 if (!level.isClientSide()) {
@@ -104,6 +112,7 @@ public class ConfiguratorItem extends Item {
         node.claimDefaultLineName(player);
 
         if (player != null && player.isShiftKeyDown()) {
+            writePipeTemplate(stack, null);
             writeConfig(stack, ToolConfig.fromNode(node), node.getAssignedLineName());
             setPasteMode(stack, true);
             player.sendOverlayMessage(Component.translatable("message.skylogistics.configurator.copied_paste",
@@ -138,7 +147,7 @@ public class ConfiguratorItem extends Item {
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
         ItemStack stack = player.getItemInHand(hand);
         if (!level.isClientSide()) {
-            setPasteMode(stack, false);
+            boolean copied = exitPasteMode(stack);
             if (player.isShiftKeyDown()) {
                 player.sendOverlayMessage(Component.translatable("message.skylogistics.configurator.paste_off"));
                 return InteractionResult.CONSUME;
@@ -146,7 +155,7 @@ public class ConfiguratorItem extends Item {
             readOrCreate(stack, player);
             if (player instanceof ServerPlayer serverPlayer) {
                 serverPlayer.openMenu(
-                        new SimpleMenuProvider((id, inventory, ignored) -> new ConfiguratorMenu(id, inventory, hand),
+                        new SimpleMenuProvider((id, inventory, ignored) -> new ConfiguratorMenu(id, inventory, hand, copied),
                                 Component.translatable("menu.skylogistics.configurator")),
                         buffer -> buffer.writeEnum(hand));
             }
@@ -156,7 +165,7 @@ public class ConfiguratorItem extends Item {
 
     @Override
     public void inventoryTick(ItemStack stack, ServerLevel level, Entity entity, EquipmentSlot slot) {
-        if (entity instanceof Player player && isPasteMode(stack)
+        if (entity instanceof Player player && pasteEnabled(stack)
                 && player.getMainHandItem() != stack && player.getOffhandItem() != stack) {
             setPasteMode(stack, false);
         }
@@ -182,7 +191,16 @@ public class ConfiguratorItem extends Item {
         tooltip.accept(Component.translatable("tooltip.skylogistics.configurator.face",
                 Component.translatable(config.placement().redstoneControl().translationKey()),
                 config.placement().priority(), slotLimitDisplay(config.slotLimit())).withStyle(ChatFormatting.GRAY));
-        if (isPasteMode(stack)) {
+        boolean copied = pasteEnabled(stack);
+        PipeTemplate pipe = copied ? readPipeTemplate(stack) : null;
+        Direction face = copied ? ConfiguratorPreview.firstCopiedFace(config, pipe) : null;
+        ConfiguratorPreview.appendUpgrades(config, tooltip);
+        ItemStack filter = ConfiguratorPreview.filter(config, pipe, face);
+        if (ConfiguratorPreview.appendFilterMode(filter, tooltip)) {
+            FilterListItem.appendFilterContentsOrHint(filter, context == null || context.registries() == null
+                    ? StackData.builtinRegistries() : context.registries(), tooltip, flag);
+        }
+        if (copied) {
             tooltip.accept(Component.translatable("tooltip.skylogistics.configurator.paste_mode").withStyle(ChatFormatting.GOLD));
         }
     }
@@ -288,11 +306,8 @@ public class ConfiguratorItem extends Item {
         ArrayList<ItemStack> upgrades = new ArrayList<>();
         if (tag.contains(UPGRADES)) {
             ListTag saved = tag.getListOrEmpty(UPGRADES);
-            for (int i = 0; i < saved.size(); i++) {
-                ItemStack upgrade = StackData.loadItem(saved.getCompoundOrEmpty(i));
-                if (!upgrade.isEmpty()) {
-                    upgrades.add(upgrade);
-                }
+            for (int slot = 0; slot < Math.min(saved.size(), SkyNodeBlockEntity.UPGRADE_SLOTS); slot++) {
+                upgrades.add(StackData.loadItem(saved.getCompoundOrEmpty(slot)));
             }
             return upgrades;
         }
@@ -400,8 +415,27 @@ public class ConfiguratorItem extends Item {
     }
 
     public static boolean isPasteMode(ItemStack stack) {
+        return !hasPipeTemplate(stack) && pasteEnabled(stack);
+    }
+
+    public static boolean isPipePasteMode(ItemStack stack) {
+        return hasPipeTemplate(stack) && pasteEnabled(stack);
+    }
+
+    private static boolean hasPipeTemplate(ItemStack stack) {
+        CompoundTag tag = StackData.get(stack);
+        return tag != null && tag.contains(PIPE_TEMPLATE);
+    }
+
+    private static boolean pasteEnabled(ItemStack stack) {
         CompoundTag tag = StackData.get(stack);
         return tag != null && tag.getBooleanOr(PASTE_MODE, false);
+    }
+
+    public static boolean exitPasteMode(ItemStack stack) {
+        boolean copied = pasteEnabled(stack);
+        setPasteMode(stack, false);
+        return copied;
     }
 
     public static void setPasteMode(ItemStack stack, boolean enabled) {
@@ -410,6 +444,49 @@ public class ConfiguratorItem extends Item {
         } else if (StackData.has(stack)) {
             StackData.remove(stack, PASTE_MODE);
         }
+    }
+
+    public static PipeTemplate readPipeTemplate(ItemStack stack) {
+        CompoundTag tag = StackData.get(stack);
+        if (tag == null || !tag.contains(PIPE_TEMPLATE)) return null;
+        CompoundTag saved = tag.getCompoundOrEmpty(PIPE_TEMPLATE);
+        try {
+            SimplePipeType type = SimplePipeType.valueOf(saved.getStringOr("Type", ""));
+            String ownerId = saved.getStringOr("Owner", "");
+            UUID owner = ownerId.isEmpty() ? null : UUID.fromString(ownerId);
+            EnumMap<Direction, PipeTemplate.Face> faces = new EnumMap<>(Direction.class);
+            for (Direction direction : Direction.values()) {
+                CompoundTag data = saved.getCompoundOrEmpty(direction.getSerializedName());
+                SimplePipeConnection connection = SimplePipeConnection.valueOf(data.getStringOr("Connection", ""));
+                ItemStack filter = StackData.loadItem(data.getCompoundOrEmpty("Filter"));
+                faces.put(direction, new PipeTemplate.Face(connection,
+                        data.getBooleanOr("Disconnected", false), filter));
+            }
+            return new PipeTemplate(type, owner, faces);
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
+    }
+
+    public static void writePipeTemplate(ItemStack stack, PipeTemplate template) {
+        CompoundTag tag = StackData.getOrEmpty(stack);
+        if (template == null) {
+            tag.remove(PIPE_TEMPLATE);
+        } else {
+            CompoundTag saved = new CompoundTag();
+            saved.putString("Type", template.type().name());
+            if (template.owner() != null) saved.putString("Owner", template.owner().toString());
+            for (Direction direction : Direction.values()) {
+                PipeTemplate.Face face = template.face(direction);
+                CompoundTag data = new CompoundTag();
+                data.putString("Connection", face.connection().name());
+                data.putBoolean("Disconnected", face.disconnected());
+                if (!face.filter().isEmpty()) data.put("Filter", StackData.saveItem(face.filter()));
+                saved.put(direction.getSerializedName(), data);
+            }
+            tag.put(PIPE_TEMPLATE, saved);
+        }
+        StackData.set(stack, tag);
     }
 
     public static String linePrefix(Player player) {
@@ -805,6 +882,11 @@ public class ConfiguratorItem extends Item {
                     filters);
         }
 
+        public FaceConfig withFilter(ItemStack filter) {
+            return new FaceConfig(mode, itemsEnabled, fluidsEnabled, energyEnabled, autoDetectResources,
+                    redstoneControl, priority, slotLimit, List.of(filter.copyWithCount(1)));
+        }
+
         public ItemStack filter(int slot) {
             return slot < 0 || slot >= filters.size() ? ItemStack.EMPTY : filters.get(slot);
         }
@@ -879,10 +961,7 @@ public class ConfiguratorItem extends Item {
             }
             ArrayList<ItemStack> upgrades = new ArrayList<>(SkyNodeBlockEntity.UPGRADE_SLOTS);
             for (int slot = 0; slot < SkyNodeBlockEntity.UPGRADE_SLOTS; slot++) {
-                ItemStack upgrade = node.getUpgrade(slot);
-                if (!upgrade.isEmpty()) {
-                    upgrades.add(upgrade.copy());
-                }
+                upgrades.add(node.getUpgrade(slot));
             }
             return new ToolConfig(node.getLineId(), node.getLineName(),
                     faces.getOrDefault(node.getTargetDirection(), FaceConfig.DEFAULT), faces, true,
@@ -902,16 +981,14 @@ public class ConfiguratorItem extends Item {
             ArrayList<ItemStack> upgrades = new ArrayList<>(SkyNodeBlockEntity.UPGRADE_SLOTS);
             for (int slot = 0; slot < SkyNodeBlockEntity.UPGRADE_SLOTS; slot++) {
                 ItemStack upgrade = node.getUpgrade(slot);
-                if (!upgrade.isEmpty() && !upgrade.is(ModItems.DIMENSION_UPGRADE.get())) {
-                    upgrades.add(upgrade.copy());
-                }
+                upgrades.add(upgrade.is(ModItems.DIMENSION_UPGRADE.get()) ? ItemStack.EMPTY : upgrade);
             }
             return new ToolConfig(node.getLineId(), node.getLineName(), placement, defaultFaces(), false, upgrades);
         }
 
         public ToolConfig {
             faces = EnumMaps.copyOf(Direction.class, faces);
-            upgrades = upgrades.stream().filter(stack -> !stack.isEmpty()).map(ItemStack::copy).toList();
+            upgrades = upgrades.stream().limit(SkyNodeBlockEntity.UPGRADE_SLOTS).map(ItemStack::copy).toList();
         }
 
         public int speedUpgradeCount() {
@@ -954,6 +1031,18 @@ public class ConfiguratorItem extends Item {
         public ToolConfig withLine(UUID newLineId, String newLineName) {
             return new ToolConfig(newLineId, validLineName(newLineName, fallbackLineName(0)),
                     placement, faces, hasCopiedFaces, upgrades);
+        }
+
+        public ToolConfig withUpgrades(List<ItemStack> upgrades) {
+            return new ToolConfig(lineId, lineName, placement, faces, hasCopiedFaces, upgrades);
+        }
+
+        public ToolConfig withTemplateFilter(Direction direction, ItemStack filter) {
+            if (!hasCopiedFaces || direction == null) return withPlacement(placement.withFilter(filter));
+            EnumMap<Direction, FaceConfig> updated = new EnumMap<>(Direction.class);
+            updated.putAll(faces);
+            updated.put(direction, face(direction).withFilter(filter));
+            return new ToolConfig(lineId, lineName, placement, updated, true, upgrades);
         }
 
         public ToolConfig withPlacement(FaceConfig placement) {
